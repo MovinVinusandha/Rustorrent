@@ -38,9 +38,16 @@ pub struct HostKey {
 
 impl HostKey {
     /// Builds the key for a tracker URL.
+    ///
+    /// IPv4-mapped IPv6 literals are collapsed to IPv4 so one endpoint has
+    /// one key regardless of how it is spelled.
     pub fn new(url: &TrackerUrl) -> Self {
+        let host = url
+            .host()
+            .canonical_ip()
+            .map_or_else(|| url.host().clone(), Host::Ip);
         Self {
-            host: url.host().clone(),
+            host,
             port: url.port(),
         }
     }

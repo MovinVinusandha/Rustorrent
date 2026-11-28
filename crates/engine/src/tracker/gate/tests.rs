@@ -120,6 +120,18 @@ async fn normalized_hosts_share_the_key() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ipv4_mapped_ipv6_shares_the_ipv4_key() {
+    let gate = Arc::new(HostGate::new());
+    let _held = gate.acquire(key("udp://[::ffff:203.0.113.5]:6969")).await;
+
+    assert!(
+        gate.acquire_for(key("udp://203.0.113.5:6969"), Duration::ZERO)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_released_key_can_be_acquired_again() {
     let gate = Arc::new(HostGate::new());
     for _ in 0..3 {

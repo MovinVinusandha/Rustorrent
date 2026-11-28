@@ -688,3 +688,65 @@ async fn an_unrepresentable_stop_deadline_still_runs_the_fan_out() {
         Some(TrackerEvent::AnnounceSucceeded { .. })
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn stop_and_join_finish_with_a_full_event_channel() {
+    let now = Instant::now();
+    let tracker = tracker(
+        &[
+            &["http://a.example/announce"],
+            &["http://b.example/announce"],
+        ],
+        true,
+        now,
+    );
+    let mut scripts = Vec::new();
+    for _ in 0..16 {
+        scripts.push(Script::Success(response(60, vec![peer(1)], None)));
+    }
+    scripts.push(Script::Failure(TrackerError::Timeout));
+    scripts.push(Script::Success(response(60, vec![peer(2)], None)));
+    scripts.push(Script::Failure(TrackerError::Timeout));
+    scripts.push(Script::Success(response(60, vec![peer(3)], None)));
+    let (mut handle, _transport) = start(
+        tracker,
+        FakeTransport::new(
+            scripts,
+            Script::Success(response(60, Vec::new(), None)),
+            Duration::from_secs(1),
+        ),
+    );
+
+    assert!(matches!(
+        next(&mut handle).await,
+        TrackerEvent::AnnounceSucceeded { .. }
+    ));
+
+    // Fill the 32-slot event channel without draining it again.
+    for _ in 0..15 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle().await;
+    }
+    assert!(
+        handle.events.capacity() <= 1,
+        "the event channel is nearly full"
+    );
+
+    // Two failed attempts switch trackers and take the last free slot, so the
+    // next control event has nowhere to go before stop().
+    for _ in 0..2 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle().await;
+    }
+    assert_eq!(
+        handle.events.capacity(),
+        0,
+        "the event channel is full before stop"
+    );
+
+    assert!(handle.stop());
+    tokio::time::timeout(STOP_BUDGET, handle.join())
+        .await
+        .expect("stop and join must finish within the stop budget")
+        .expect("the task must not panic");
+}

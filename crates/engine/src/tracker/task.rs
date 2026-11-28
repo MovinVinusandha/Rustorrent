@@ -46,13 +46,17 @@
 //! data events (status, peers, warnings) are coalesced, and peer batches are
 //! merged up to [`MAX_QUEUED_PEERS`], dropping the oldest batches first.
 //! [`TrackerEvent::TrackerSwitched`] and [`TrackerEvent::NoUsableTracker`]
-//! are control events: they are never dropped or coalesced. One channel slot
-//! stays reserved for control events, and the task waits for capacity rather
-//! than discarding them. On shutdown, queued data may be dropped to deliver
-//! a control event; control events are still never dropped. The reserved slot
-//! is not a priority queue: while the task runs, a control event waits behind
-//! data already queued ahead of it, and data is discarded only when the task
-//! is closing.
+//! are control events: while the task runs they are never dropped or
+//! coalesced. One channel slot stays reserved for control events, and the
+//! task waits for capacity rather than discarding them. On shutdown, queued
+//! data may be dropped to deliver a control event. The reserved slot is not a
+//! priority queue: while the task runs, a control event waits behind data
+//! already queued ahead of it, and data is discarded only when the task is
+//! closing. Delivery at exit is best-effort: the final flush is bounded by
+//! [`EXIT_FLUSH_BUDGET`] so a consumer that stopped draining cannot hang
+//! `join()`; control events still pending after that budget are dropped. The
+//! torrent is stopping at that point, so losing a `TrackerSwitched` is
+//! acceptable.
 
 #[cfg(test)]
 mod tests;
@@ -93,6 +97,13 @@ pub const WATCHDOG_MARGIN: Duration = Duration::from_secs(5);
 
 /// Total budget for the stop fan-out, across every notified tracker.
 pub const STOP_BUDGET: Duration = Duration::from_secs(3);
+
+/// Budget for delivering pending control events when the task exits.
+///
+/// A consumer that never drains the event channel must not keep the task, and
+/// `join()`, alive forever. After this budget the remaining control events are
+/// dropped. This is the only place where they may be lost.
+pub const EXIT_FLUSH_BUDGET: Duration = Duration::from_secs(1);
 
 /// Maximum peers retained while coalescing event batches.
 ///
@@ -733,26 +744,39 @@ impl Outbox {
         }
     }
 
-    /// Delivers every pending control event before the task exits.
+    /// Delivers pending control events before the task exits.
     ///
     /// Data ahead of a control event is dropped: the tracker is terminal and
-    /// the control event must not be lost. A consumer that never drains keeps
-    /// the task alive here.
+    /// a control event is more useful than stale data. Delivery is
+    /// best-effort at exit: a consumer that stopped draining would otherwise
+    /// keep the task alive forever, so the flush is bounded by
+    /// [`EXIT_FLUSH_BUDGET`]. When the budget expires or the channel closes,
+    /// the remaining control events are dropped and the task finishes. This is
+    /// acceptable: the torrent is stopping, so a lost `TrackerSwitched` (and
+    /// the peer drop it would trigger) has no effect.
     async fn flush_control(&mut self) {
         if self.closed {
             return;
         }
+        let Some(deadline) = Instant::now().checked_add(EXIT_FLUSH_BUDGET) else {
+            self.pending.clear();
+            return;
+        };
         while let Some(index) = self.pending.iter().position(is_control) {
             self.pending.drain(..index);
             let Some(event) = self.pending.pop_front() else {
                 break;
             };
-            match self.sender.reserve().await {
-                Ok(permit) => permit.send(event),
-                Err(_) => {
+            match tokio::time::timeout_at(deadline, self.sender.reserve()).await {
+                Ok(Ok(permit)) => permit.send(event),
+                Ok(Err(_)) => {
                     self.closed = true;
                     self.pending.clear();
-                    break;
+                    return;
+                }
+                Err(_) => {
+                    self.pending.clear();
+                    return;
                 }
             }
         }

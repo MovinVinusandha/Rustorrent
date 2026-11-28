@@ -74,8 +74,10 @@ fn a_missing_interval_defaults_to_1800() {
 fn interval_is_clamped_to_the_documented_range() {
     for (value, expected) in [
         (None, DEFAULT_INTERVAL_SECS),
-        (Some(0), MIN_INTERVAL_SECS),
-        (Some(-5), MIN_INTERVAL_SECS),
+        // Zero and negative values mean "missing", as over UDP.
+        (Some(0), DEFAULT_INTERVAL_SECS),
+        (Some(-5), DEFAULT_INTERVAL_SECS),
+        (Some(30), MIN_INTERVAL_SECS),
         (Some(59), MIN_INTERVAL_SECS),
         (Some(60), MIN_INTERVAL_SECS),
         (Some(1800), 1800),
@@ -94,6 +96,27 @@ fn interval_is_clamped_to_the_documented_range() {
             "interval {value:?}"
         );
         assert_eq!(response.min_interval, None);
+    }
+}
+
+#[test]
+fn http_and_udp_agree_on_missing_zero_negative_and_small_intervals() {
+    for (seconds, wire) in [
+        (None, Duration::ZERO),
+        (Some(0), Duration::ZERO),
+        (Some(-5), Duration::ZERO),
+        (Some(30), Duration::from_secs(30)),
+    ] {
+        let entries = match seconds {
+            Some(seconds) => vec![(b"interval".as_slice(), Value::int(seconds))],
+            None => vec![],
+        };
+        let response = decode(entries).expect("valid interval");
+        assert_eq!(
+            response.interval,
+            crate::tracker::backoff::effective_interval(wire, None),
+            "interval {seconds:?} must match the UDP path"
+        );
     }
 }
 

@@ -78,7 +78,7 @@ pub fn decode_response(body: &[u8]) -> Result<AnnounceResponse, TrackerError> {
     let min_interval = value
         .dict_get(b"min interval")
         .and_then(Value::as_int)
-        .map(|seconds| clamp_interval(Some(seconds)));
+        .map(clamp_seconds);
     let effective = min_interval.map_or(interval, |minimum| interval.max(minimum));
 
     let (peers, peer_warnings) = decode_peers(&value)?;
@@ -101,8 +101,20 @@ pub fn decode_response(body: &[u8]) -> Result<AnnounceResponse, TrackerError> {
     })
 }
 
+/// Clamps the announce interval.
+///
+/// A missing, zero or negative interval is treated as missing and becomes
+/// [`DEFAULT_INTERVAL_SECS`], matching [`super::backoff::effective_interval`]
+/// and the UDP path.
 fn clamp_interval(seconds: Option<i64>) -> u64 {
-    let seconds = seconds.unwrap_or(DEFAULT_INTERVAL_SECS as i64);
+    match seconds {
+        None | Some(i64::MIN..=0) => DEFAULT_INTERVAL_SECS,
+        Some(seconds) => clamp_seconds(seconds),
+    }
+}
+
+/// Clamps a positive interval to the documented range.
+fn clamp_seconds(seconds: i64) -> u64 {
     u64::try_from(seconds.clamp(MIN_INTERVAL_SECS as i64, MAX_INTERVAL_SECS as i64))
         .unwrap_or(MIN_INTERVAL_SECS)
 }

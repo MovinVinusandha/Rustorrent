@@ -751,11 +751,15 @@ asynchronously for space. Within a coalesced segment only the latest status is
 kept, peer batches merge up to 200 peers with the oldest batches dropped first,
 and warnings are capped at eight per segment with the oldest dropped first.
 `TrackerSwitched` and `NoUsableTracker` are control events with a reserved
-slot: they split coalescing segments, are never dropped or merged, and queued
-data may be discarded to deliver them on shutdown. The reserved slot is not a
-priority queue: while the task runs, a control event still waits behind data
-already queued ahead of it, and data is discarded only when the task is
-closing.
+slot: while the task runs they split coalescing segments and are never dropped
+or merged, and queued data may be discarded to deliver them on shutdown. The
+reserved slot is not a priority queue: while the task runs, a control event
+still waits behind data already queued ahead of it, and data is discarded only
+when the task is closing. Delivery at exit is best-effort: the final flush is
+bounded by one second so a consumer that stopped draining cannot hang `join()`;
+control events still pending after that budget are dropped. The torrent is
+stopping at that point, so a lost `TrackerSwitched` is acceptable; its peers
+are dropped with the torrent.
 
 ### Public torrents (BEP 12)
 

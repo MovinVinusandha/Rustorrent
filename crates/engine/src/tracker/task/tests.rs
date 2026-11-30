@@ -20,8 +20,8 @@ impl Shuffle for KeepOrder {
     fn shuffle(&mut self, _tier: &mut Vec<TrackerUrl>) {}
 }
 
-fn candidates(tiers: &[&[&str]], private: bool) -> TrackerCandidates {
-    let meta = MetaInfo {
+fn meta(tiers: &[&[&str]], private: bool) -> MetaInfo {
+    MetaInfo {
         info_hash: InfoHash::from_bytes([0x22; 20]),
         name: "test".to_owned(),
         mode: Mode::Single,
@@ -38,8 +38,11 @@ fn candidates(tiers: &[&[&str]], private: bool) -> TrackerCandidates {
             .map(|tier| tier.iter().map(|url| (*url).to_owned()).collect())
             .collect(),
         private,
-    };
-    TrackerCandidates::from_metainfo(&meta, &mut KeepOrder).expect("candidates")
+    }
+}
+
+fn candidates(tiers: &[&[&str]], private: bool) -> TrackerCandidates {
+    TrackerCandidates::from_metainfo(&meta(tiers, private), &mut KeepOrder).expect("candidates")
 }
 
 fn config() -> TrackerConfig {
@@ -147,7 +150,7 @@ impl TrackerTransport for FakeTransport {
 fn start(tracker: Tracker, transport: FakeTransport) -> (TrackerHandle, Arc<FakeTransport>) {
     let transport = Arc::new(transport);
     let dynamic: Arc<dyn TrackerTransport> = transport.clone();
-    let handle = super::spawn(
+    let handle = super::spawn_tracker(
         tracker,
         dynamic,
         Arc::new(HostGate::new()),
@@ -162,7 +165,7 @@ fn start_with_gate(
     gate: Arc<HostGate>,
 ) -> TrackerHandle {
     let dynamic: Arc<dyn TrackerTransport> = transport;
-    super::spawn(tracker, dynamic, gate, AnnounceStats::default())
+    super::spawn_tracker(tracker, dynamic, gate, AnnounceStats::default())
 }
 
 async fn settle() {
@@ -612,4 +615,36 @@ async fn warnings_are_capped_per_segment() {
         .collect();
     assert_eq!(texts.first().map(String::as_str), Some("warning 16"));
     assert_eq!(texts.last().map(String::as_str), Some("warning 23"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_torrent_without_a_usable_url_reports_one_event_and_makes_no_request() {
+    let transport = Arc::new(FakeTransport::new(
+        Vec::new(),
+        Script::Success(response(1800, Vec::new(), None)),
+        Duration::from_secs(1),
+    ));
+    let dynamic: Arc<dyn TrackerTransport> = transport.clone();
+    let meta = meta(&[&["ftp://a.example/announce", "not a url"]], false);
+    let mut handle = super::spawn_torrent(
+        &meta,
+        &mut KeepOrder,
+        config(),
+        dynamic,
+        Arc::new(HostGate::new()),
+        AnnounceStats::default(),
+    );
+
+    assert!(matches!(
+        next(&mut handle).await,
+        TrackerEvent::NoUsableTracker
+    ));
+    assert!(handle.next_event().await.is_none());
+    handle.join().await.expect("tracker task");
+    assert!(transport.requests.lock().expect("requests").is_empty());
+
+    let status = handle.status();
+    assert!(status.terminal);
+    assert_eq!(status.tracker_count, 0);
+    assert!(status.active_url.is_none());
 }

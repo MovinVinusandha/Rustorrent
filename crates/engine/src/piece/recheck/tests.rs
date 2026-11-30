@@ -491,18 +491,32 @@ async fn active_run_holds_the_lease_until_cancelled() {
 async fn dropping_the_run_releases_the_lease() {
     let fixture = Fixture::new(&[(&["a.bin"], MIB)], MIB);
     let storage = fixture.open().await;
-    let rechecker = fixture.rechecker(storage.clone(), Arc::new(HashPool::new()));
-    let base = fixture.base();
+    let pool = Arc::new(HashPool::new());
+    let (gate, mut entered) = HashGate::new();
+    pool.set_test_gate(Arc::clone(&gate));
+    let rechecker = Arc::new(fixture.rechecker(storage.clone(), Arc::clone(&pool)));
+    let base = Arc::new(fixture.base());
 
-    let dropped = tokio::time::timeout(
-        std::time::Duration::ZERO,
-        rechecker.run(RecheckSelection::All, &base, &RecheckCancel::new(), None),
-    )
-    .await;
-    assert!(
-        dropped.is_err(),
-        "the run should be dropped at its first await"
-    );
+    let task = {
+        let rechecker = Arc::clone(&rechecker);
+        let base = Arc::clone(&base);
+        tokio::spawn(async move {
+            rechecker
+                .run(RecheckSelection::All, &base, &RecheckCancel::new(), None)
+                .await
+        })
+    };
+
+    // Hold the run inside its first hash job so the drop happens at a known
+    // point. A zero-duration timeout raced a run that finished first on
+    // Windows, which made this test flaky rather than proving the lease drop.
+    entered
+        .recv()
+        .await
+        .expect("the run entered its first hash job");
+    task.abort();
+    assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+    gate.open();
 
     let outcome = rechecker
         .run(RecheckSelection::All, &base, &RecheckCancel::new(), None)

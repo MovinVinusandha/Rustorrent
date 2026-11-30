@@ -749,10 +749,10 @@ The task uses non-blocking sends and never blocks a runtime worker. While the
 channel is full, status, peer and warning events coalesce and the task waits
 asynchronously for space. Within a coalesced segment only the latest status is
 kept, peer batches merge up to 200 peers with the oldest batches dropped first,
-and warnings keep their order. `TrackerSwitched` and `NoUsableTracker` are
-control events with a reserved slot: they split coalescing segments, are never
-dropped or merged, and queued data may be discarded to deliver them on
-shutdown.
+and warnings are capped at eight per segment with the oldest dropped first.
+`TrackerSwitched` and `NoUsableTracker` are control events with a reserved
+slot: they split coalescing segments, are never dropped or merged, and queued
+data may be discarded to deliver them on shutdown.
 
 ### Public torrents (BEP 12)
 

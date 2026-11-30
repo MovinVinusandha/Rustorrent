@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{STOP_BUDGET, TrackerHandle, WATCHDOG_MARGIN};
+use super::{MAX_QUEUED_WARNINGS, Outbox, STOP_BUDGET, TrackerHandle, WATCHDOG_MARGIN};
 use crate::metainfo::{FileInfo, InfoHash, MetaInfo, Mode};
 use crate::tracker::{
     AnnounceEvent, AnnounceRequest, AnnounceResponse, AnnounceStats, GATE_WAIT, HostGate, HostKey,
     PeerWarnings, Shuffle, Tracker, TrackerCandidates, TrackerConfig, TrackerError, TrackerEvent,
-    TrackerId, TrackerTransport, TrackerUrl,
+    TrackerId, TrackerMessage, TrackerTransport, TrackerUrl,
 };
 
 struct KeepOrder;
@@ -586,4 +586,30 @@ async fn a_full_event_channel_still_delivers_a_switch() {
         }
     }
     assert!(saw_switch, "the switch was not delivered");
+}
+
+#[tokio::test]
+async fn warnings_are_capped_per_segment() {
+    let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+    let mut outbox = Outbox::new(sender);
+    let url = TrackerUrl::parse("http://a.example/announce").expect("url");
+
+    for index in 0..(MAX_QUEUED_WARNINGS * 3) {
+        outbox.push(TrackerEvent::Warning(TrackerMessage::from_bytes(
+            format!("warning {index}").as_bytes(),
+        )));
+    }
+    outbox.coalesce();
+
+    assert_eq!(outbox.pending.len(), MAX_QUEUED_WARNINGS);
+    let texts: Vec<String> = outbox
+        .pending
+        .iter()
+        .filter_map(|event| match event {
+            TrackerEvent::Warning(message) => Some(message.sanitized_text(&url)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.first().map(String::as_str), Some("warning 16"));
+    assert_eq!(texts.last().map(String::as_str), Some("warning 23"));
 }

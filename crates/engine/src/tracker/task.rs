@@ -90,6 +90,12 @@ pub const STOP_BUDGET: Duration = Duration::from_secs(3);
 /// This equals [`MAX_PEERS_PER_RESPONSE`]; a single batch is never truncated.
 pub const MAX_QUEUED_PEERS: usize = MAX_PEERS_PER_RESPONSE;
 
+/// Maximum warnings retained while coalescing event batches.
+///
+/// A slow consumer must not let warnings grow without bound; the oldest are
+/// dropped first because the newest describe the current tracker state.
+pub const MAX_QUEUED_WARNINGS: usize = 8;
+
 /// Commands accepted by the tracker task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackerCommand {
@@ -663,8 +669,9 @@ impl Outbox {
     ///
     /// Within a segment, only the latest status event is kept, peer batches
     /// are merged with deduplication up to [`MAX_QUEUED_PEERS`] (oldest
-    /// batches first), and warnings keep their order. Control events split
-    /// segments and are never moved, merged or dropped.
+    /// batches first), and warnings are capped at [`MAX_QUEUED_WARNINGS`]
+    /// (oldest first). Control events split segments and are never moved,
+    /// merged or dropped.
     fn coalesce(&mut self) {
         let mut result = VecDeque::new();
         let mut segment = Segment::default();
@@ -679,7 +686,7 @@ impl Outbox {
                     segment.status = Some(event);
                 }
                 TrackerEvent::PeersReceived(peers) => segment.push_peers(peers),
-                TrackerEvent::Warning(_) => segment.warnings.push(event),
+                TrackerEvent::Warning(_) => segment.push_warning(event),
             }
         }
         segment.flush(&mut result);
@@ -694,7 +701,7 @@ struct Segment {
     peers: VecDeque<Vec<SocketAddr>>,
     peer_count: usize,
     seen: HashSet<SocketAddr>,
-    warnings: Vec<TrackerEvent>,
+    warnings: VecDeque<TrackerEvent>,
 }
 
 impl Segment {
@@ -715,6 +722,13 @@ impl Segment {
                 self.peer_count = self.peer_count.saturating_sub(old.len());
             }
         }
+    }
+
+    fn push_warning(&mut self, event: TrackerEvent) {
+        if self.warnings.len() == MAX_QUEUED_WARNINGS {
+            self.warnings.pop_front();
+        }
+        self.warnings.push_back(event);
     }
 
     fn flush(self, out: &mut VecDeque<TrackerEvent>) {

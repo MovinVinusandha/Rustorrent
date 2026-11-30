@@ -223,7 +223,14 @@ async fn a_wrong_transaction_id_is_ignored_and_the_connect_is_retransmitted() {
     );
 
     tokio::time::advance(Duration::from_secs(15)).await;
-    let (retry, _) = server.recv(&mut buffer).await;
+    // Read the retransmission and the announce in real time. Under a paused
+    // clock the runtime may auto-advance to the next timer before the I/O
+    // driver delivers a datagram, which queues a second retry ahead of the
+    // announce and made this test fail on macOS.
+    tokio::time::resume();
+    let (retry, _) = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut buffer))
+        .await
+        .expect("the connect retransmission");
     assert_eq!(retry, connect, "the retransmission reuses the ID");
 
     server
@@ -232,7 +239,9 @@ async fn a_wrong_transaction_id_is_ignored_and_the_connect_is_retransmitted() {
             source,
         )
         .await;
-    let (announce, _) = server.recv(&mut buffer).await;
+    let (announce, _) = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut buffer))
+        .await
+        .expect("the announce after the connect response");
     assert_eq!(announce.len(), 98);
     assert_eq!(&announce[..8], &9u64.to_be_bytes());
 

@@ -794,8 +794,10 @@ caps, shuffle, merge, tier-0 reset and backoff below are our policy; the
 - Caps: 32 URLs, 8 tiers, 4 per tier. Duplicate normalized URLs are removed;
   invalid schemes, empty hosts and bad ports are dropped with counters. The
   caps are applied at parse time, before any private flattening.
-- If no usable URL remains, the torrent has no tracker and the session gets
-  `TrackerError::NoUsableTracker`; no request is made.
+- If no usable URL remains, the torrent has no tracker: `spawn_torrent`
+  converts `TrackerError::NoUsableTracker` into exactly one
+  `TrackerEvent::NoUsableTracker` on the handle and makes no request. The
+  handle reports a terminal status with no active URL.
 
 ### Private torrents (BEP 27)
 
@@ -836,8 +838,8 @@ backoff below are our policy.
   `AnnounceRequest`; the pure `RedirectPolicy::allows(from, to)` helper decides
   a hop and the HTTP transport (4d) calls it. A cross-host redirect fails
   before a second request; the target is never added to the candidate list.
-- A private torrent with no usable tracker fails with
-  `TrackerError::NoUsableTracker` without contacting anything.
+- A private torrent with no usable tracker emits exactly one
+  `TrackerEvent::NoUsableTracker` without contacting anything.
 
 ## 9. URL parsing and redaction
 
@@ -1037,8 +1039,12 @@ Types (engine-internal, `crates/engine/src/tracker`):
 - `NotifiedTracker { url, tracker_id }`: a tracker that answered at least one
   announce; the task uses the list for the stop fan-out.
 - `TrackerCommand { Complete, Stop, UpdateStats(AnnounceStats) }`,
-  `TrackerHandle` and `spawn(tracker, transport, gate, stats)`: command
+  `TrackerHandle`, `spawn(candidates, config, transport, gate, stats)` and
+  `spawn_torrent(meta, shuffle, config, transport, gate, stats)`: command
   capacity 8, event capacity 32, watchdog margin 5 s, stop budget 3 s.
+  `spawn_torrent` turns a torrent with no usable URL into one
+  `TrackerEvent::NoUsableTracker`; `spawn` does the same for an empty
+  candidate set.
 
 `thiserror` derives the error type; `Display` never contains a raw URL or
 tracker-supplied text. All parsing returns `Result`, no `unwrap` or `expect`

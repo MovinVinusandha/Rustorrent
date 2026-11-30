@@ -3,6 +3,8 @@
 //! [`spawn`] owns a [`Tracker`] and drives it until it is terminal or its
 //! handle is dropped. The task is the only place that awaits a transport, so
 //! the state machine stays pure and time-dependent tests stay deterministic.
+//! [`spawn_torrent`] builds the candidates from metainfo first and reports a
+//! torrent with no usable URL as one `NoUsableTracker` event.
 //!
 //! # Attempts
 //!
@@ -63,11 +65,14 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::metainfo::MetaInfo;
+
 use super::TrackerError;
 use super::backoff::effective_interval;
+use super::candidates::{Shuffle, TrackerCandidates};
 use super::gate::{GATE_WAIT, GatePermit, HostGate, HostKey};
 use super::peers::MAX_PEERS_PER_RESPONSE;
-use super::state::{NotifiedTracker, Tracker, TrackerEvent, TrackerStatus};
+use super::state::{NotifiedTracker, Tracker, TrackerConfig, TrackerEvent, TrackerStatus};
 use super::transport::{
     AnnounceEvent, AnnounceRequest, AnnounceStats, RedirectPolicy, TrackerTransport,
 };
@@ -178,12 +183,51 @@ impl TrackerHandle {
     }
 }
 
-/// Spawns the task that drives `tracker` until it is terminal.
+/// Spawns the task that drives a tracker until it is terminal.
 ///
 /// `transport` performs one announce; `gate` serializes UDP attempts per
-/// host and port; `stats` are the counters for the first request. The task
-/// must be spawned inside a tokio runtime.
+/// host and port; `stats` are the counters for the first request. A torrent
+/// whose candidates are all invalid does not fail: the handle yields exactly
+/// one [`TrackerEvent::NoUsableTracker`], makes no request and finishes. The
+/// task must be spawned inside a tokio runtime.
 pub fn spawn(
+    candidates: TrackerCandidates,
+    config: TrackerConfig,
+    transport: Arc<dyn TrackerTransport>,
+    gate: Arc<HostGate>,
+    stats: AnnounceStats,
+) -> TrackerHandle {
+    let private = candidates.is_private();
+    let tracker_count = candidates.len();
+    match Tracker::new(candidates, config, Instant::now()) {
+        Ok(tracker) => spawn_tracker(tracker, transport, gate, stats),
+        Err(_) => no_usable_tracker(private, tracker_count),
+    }
+}
+
+/// Spawns the task for a torrent described by `meta`.
+///
+/// Builds the candidates with `shuffle` and then behaves like [`spawn`]. When
+/// no URL survives validation, the returned handle yields exactly one
+/// [`TrackerEvent::NoUsableTracker`] and finishes without a request, so a
+/// session does not need to special-case the error.
+pub fn spawn_torrent(
+    meta: &MetaInfo,
+    shuffle: &mut dyn Shuffle,
+    config: TrackerConfig,
+    transport: Arc<dyn TrackerTransport>,
+    gate: Arc<HostGate>,
+    stats: AnnounceStats,
+) -> TrackerHandle {
+    // `from_metainfo` only reports `NoUsableTracker`; the state machine and
+    // the transport are never built for that case.
+    match TrackerCandidates::from_metainfo(meta, shuffle) {
+        Ok(candidates) => spawn(candidates, config, transport, gate, stats),
+        Err(_) => no_usable_tracker(meta.private, 0),
+    }
+}
+
+fn spawn_tracker(
     tracker: Tracker,
     transport: Arc<dyn TrackerTransport>,
     gate: Arc<HostGate>,
@@ -193,6 +237,32 @@ pub fn spawn(
     let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
     let status = tracker.status_handle();
     let join = tokio::spawn(run(tracker, transport, gate, stats, command_rx, event_tx));
+    TrackerHandle {
+        commands: command_tx,
+        status,
+        events: event_rx,
+        join,
+    }
+}
+
+/// Builds the finished handle for a torrent with no usable tracker.
+///
+/// `Tracker::new` reports [`TrackerError::NoUsableTracker`] before any
+/// request is made. The event stream still carries the signal so a session
+/// does not need to special-case the error, and the published status is
+/// terminal with no active URL.
+fn no_usable_tracker(private: bool, tracker_count: usize) -> TrackerHandle {
+    let (command_tx, _command_rx) = mpsc::channel(COMMAND_CAPACITY);
+    let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
+    let status = Arc::new(std::sync::RwLock::new(TrackerStatus {
+        private,
+        tracker_count,
+        terminal: true,
+        ..TrackerStatus::default()
+    }));
+    let join = tokio::spawn(async move {
+        let _ = event_tx.send(TrackerEvent::NoUsableTracker).await;
+    });
     TrackerHandle {
         commands: command_tx,
         status,

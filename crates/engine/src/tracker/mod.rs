@@ -47,7 +47,7 @@ pub use response::{
 pub use state::{NotifiedTracker, Tracker, TrackerConfig, TrackerEvent, TrackerStatus};
 pub use task::{
     COMMAND_CAPACITY, EVENT_CAPACITY, MAX_QUEUED_PEERS, STOP_BUDGET, TrackerCommand, TrackerHandle,
-    WATCHDOG_MARGIN, spawn,
+    WATCHDOG_MARGIN, spawn, spawn_torrent,
 };
 pub use transport::{
     AnnounceEvent, AnnounceRequest, AnnounceStats, RedirectPolicy, TrackerTransport,

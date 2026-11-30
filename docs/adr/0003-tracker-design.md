@@ -752,7 +752,10 @@ kept, peer batches merge up to 200 peers with the oldest batches dropped first,
 and warnings are capped at eight per segment with the oldest dropped first.
 `TrackerSwitched` and `NoUsableTracker` are control events with a reserved
 slot: they split coalescing segments, are never dropped or merged, and queued
-data may be discarded to deliver them on shutdown.
+data may be discarded to deliver them on shutdown. The reserved slot is not a
+priority queue: while the task runs, a control event still waits behind data
+already queued ahead of it, and data is discarded only when the task is
+closing.
 
 ### Public torrents (BEP 12)
 
@@ -821,9 +824,9 @@ backoff below are our policy.
 - Before the first announce to a new tracker, drop every peer connection and
   every peer candidate learned from the old tracker. Downloaded pieces and
   verified progress are kept.
-- The state machine clears the old tracker's ID on every switch. A stopped
-  fan-out sends each notified tracker its own ID; a tracker that only ever
-  failed is not contacted.
+- The state machine clears the old tracker's ID on every switch, so the
+  stopped fan-out sends a tracker the ID for its own slot only if it still has
+  one; a tracker that only ever failed is not contacted.
 - v0.1 delivers the private flag and the tracker rules above. DHT (item 9),
   PEX, LSD and web seeds are separate components; when each lands, it must
   consult the session-level guard and refuse to run for a private torrent. The

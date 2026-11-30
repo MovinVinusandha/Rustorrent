@@ -39,6 +39,26 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+  engine-features:
+    name: engine (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: default features
+            features: ""
+          - label: https
+            features: "--features https"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo check --locked -p bt-engine ${{ matrix.features }}
+      - name: Test
+        run: cargo test --locked -p bt-engine ${{ matrix.features }}
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

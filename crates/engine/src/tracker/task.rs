@@ -34,7 +34,8 @@
 //! On `Stop`, or when the handle is dropped, the task sends `stopped`
 //! directly to every tracker that has answered at least one announce, in
 //! parallel and under one [`STOP_BUDGET`] deadline. Each request carries that
-//! tracker's own tracker ID. Trackers that only ever failed are not notified.
+//! tracker's own tracker ID if the slot still has one. Trackers that only ever
+//! failed are not notified.
 //! A stopped attempt is never retried: a failure or a budget expiry is
 //! reported with `retry_at: None`, and the tracker becomes terminal. The
 //! state machine is marked terminal only after the fan-out.
@@ -48,7 +49,10 @@
 //! are control events: they are never dropped or coalesced. One channel slot
 //! stays reserved for control events, and the task waits for capacity rather
 //! than discarding them. On shutdown, queued data may be dropped to deliver
-//! a control event; control events are still never dropped.
+//! a control event; control events are still never dropped. The reserved slot
+//! is not a priority queue: while the task runs, a control event waits behind
+//! data already queued ahead of it, and data is discarded only when the task
+//! is closing.
 
 #[cfg(test)]
 mod tests;

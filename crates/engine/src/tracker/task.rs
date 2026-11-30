@@ -451,6 +451,21 @@ async fn stop(
     stats: AnnounceStats,
     outbox: &mut Outbox,
 ) {
+    // An unrepresentable deadline is possible only within three seconds of
+    // the end of the `Instant` range. `stop_until` then runs the fan-out
+    // without the overall limit; each attempt keeps its own watchdog.
+    let deadline = Instant::now().checked_add(STOP_BUDGET);
+    stop_until(deadline, tracker, transport, gate, stats, outbox).await;
+}
+
+async fn stop_until(
+    deadline: Option<Instant>,
+    tracker: &mut Tracker,
+    transport: &Arc<dyn TrackerTransport>,
+    gate: &Arc<HostGate>,
+    stats: AnnounceStats,
+    outbox: &mut Outbox,
+) {
     let notified = tracker.notified_trackers();
     let config = tracker.config().clone();
     let redirect = if tracker.is_private() {
@@ -459,8 +474,6 @@ async fn stop(
         RedirectPolicy::Public
     };
 
-    let now = Instant::now();
-    let deadline = now.checked_add(STOP_BUDGET).unwrap_or(now);
     let mut pending: HashSet<TrackerUrl> = notified.iter().map(|entry| entry.url.clone()).collect();
     let mut tasks = JoinSet::new();
 
@@ -494,8 +507,15 @@ async fn stop(
     };
 
     // Dropping the future at the deadline aborts the remaining tasks. A task
-    // panic leaves its URL in `pending`; it is reported as a timeout.
-    let _expired = tokio::time::timeout_at(deadline, fan_out).await.is_err();
+    // panic leaves its URL in `pending`; it is reported as a timeout. When
+    // the deadline is unrepresentable the fan-out runs without one and the
+    // per-attempt watchdog bounds each request instead.
+    match deadline {
+        Some(deadline) => {
+            let _expired = tokio::time::timeout_at(deadline, fan_out).await.is_err();
+        }
+        None => fan_out.await,
+    }
     for _ in 0..pending.len() {
         outbox.push(TrackerEvent::AnnounceFailed {
             error: TrackerError::Timeout,

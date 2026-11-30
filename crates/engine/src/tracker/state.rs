@@ -418,8 +418,8 @@ impl Tracker {
         if let Some(warning) = response.warning {
             events.push(TrackerEvent::Warning(warning));
         }
-        if let Some(drop_peers) = self.take_pending_switch() {
-            events.push(TrackerEvent::TrackerSwitched { drop_peers });
+        if self.take_pending_switch() {
+            events.push(TrackerEvent::TrackerSwitched { drop_peers: false });
         }
         self.set_active(slot, self.private, &mut events);
 
@@ -497,8 +497,8 @@ impl Tracker {
                 error,
                 retry_at: None,
             }];
-            if let Some(drop_peers) = self.take_pending_switch() {
-                events.push(TrackerEvent::TrackerSwitched { drop_peers });
+            if self.take_pending_switch() {
+                events.push(TrackerEvent::TrackerSwitched { drop_peers: false });
             }
             self.publish();
             return events;
@@ -524,8 +524,8 @@ impl Tracker {
         }
 
         let mut events = Vec::new();
-        if let Some(drop_peers) = self.take_pending_switch() {
-            events.push(TrackerEvent::TrackerSwitched { drop_peers });
+        if self.take_pending_switch() {
+            events.push(TrackerEvent::TrackerSwitched { drop_peers: false });
         }
         if self.private {
             self.round = None;
@@ -587,9 +587,11 @@ impl Tracker {
             self.next_announce = Some(now);
         }
         self.publish();
-        self.take_pending_switch()
-            .map(|drop_peers| vec![TrackerEvent::TrackerSwitched { drop_peers }])
-            .unwrap_or_default()
+        if self.take_pending_switch() {
+            vec![TrackerEvent::TrackerSwitched { drop_peers: false }]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Queues `completed` for the next attempt unless it was already sent.
@@ -959,19 +961,22 @@ impl Tracker {
 
     /// Changes the active slot and defers the switch event to the attempt
     /// result, which keeps event ordering stable.
+    ///
+    /// Only public rounds switch slots here. Private torrents stay on the
+    /// active slot and report a switch directly from `handle_failure`.
     fn mark_active(&mut self, next: (usize, usize)) {
         if self.activate(next) {
+            debug_assert!(!self.private, "private switches are emitted by set_active");
             self.switch_pending = true;
         }
     }
 
-    fn take_pending_switch(&mut self) -> Option<bool> {
-        if self.switch_pending {
-            self.switch_pending = false;
-            Some(self.private)
-        } else {
-            None
-        }
+    /// Drains a deferred public switch.
+    ///
+    /// Private switches are emitted directly by `set_active` in
+    /// `handle_failure`, so this only ever reports `drop_peers = false`.
+    fn take_pending_switch(&mut self) -> bool {
+        std::mem::take(&mut self.switch_pending)
     }
 
     fn set_active(

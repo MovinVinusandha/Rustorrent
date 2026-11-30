@@ -648,3 +648,43 @@ async fn a_torrent_without_a_usable_url_reports_one_event_and_makes_no_request()
     assert_eq!(status.tracker_count, 0);
     assert!(status.active_url.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unrepresentable_stop_deadline_still_runs_the_fan_out() {
+    let now = Instant::now();
+    let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+    tracker
+        .build_request(now, AnnounceStats::default())
+        .expect("started");
+    tracker.handle_response(now, response(60, Vec::new(), None));
+
+    let transport = Arc::new(FakeTransport::new(
+        Vec::new(),
+        Script::Success(response(60, Vec::new(), None)),
+        Duration::from_secs(1),
+    ));
+    let dynamic: Arc<dyn TrackerTransport> = transport.clone();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
+    let mut outbox = super::Outbox::new(event_tx);
+
+    super::stop_until(
+        None,
+        &mut tracker,
+        &dynamic,
+        &Arc::new(HostGate::new()),
+        AnnounceStats::default(),
+        &mut outbox,
+    )
+    .await;
+
+    assert!(tracker.is_terminal());
+    assert_eq!(
+        transport.requests.lock().expect("requests").len(),
+        1,
+        "the fan-out must still run without a deadline"
+    );
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(TrackerEvent::AnnounceSucceeded { .. })
+    ));
+}

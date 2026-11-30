@@ -247,11 +247,15 @@ async fn completed_is_retried_after_a_failure_and_sent_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_replaces_a_pending_started() {
+async fn started_is_sent_before_a_completed_queued_at_start() {
     let now = Instant::now();
     let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
 
     tracker.complete(now);
+    let request = tracker.build_request(now, stats()).expect("started");
+    assert_eq!(request.event, AnnounceEvent::Started);
+
+    tracker.handle_response(now, response(1800));
     let request = tracker.build_request(now, stats()).expect("completed");
     assert_eq!(request.event, AnnounceEvent::Completed);
 
@@ -260,6 +264,76 @@ async fn completed_replaces_a_pending_started() {
         .build_request(now + Duration::from_secs(1800), stats())
         .expect("periodic");
     assert_eq!(request.event, AnnounceEvent::None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_queued_while_started_is_in_flight_waits_for_started() {
+    let now = Instant::now();
+    let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+
+    tracker.build_request(now, stats()).expect("started");
+    tracker.complete(now);
+    tracker.handle_response(now, response(1800));
+
+    let request = tracker.build_request(now, stats()).expect("completed");
+    assert_eq!(request.event, AnnounceEvent::Completed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_survives_a_failed_started_and_started_is_retried_first() {
+    let now = Instant::now();
+    let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+
+    tracker.build_request(now, stats()).expect("started");
+    tracker.complete(now);
+
+    let events = tracker.handle_failure(now, TrackerError::Timeout);
+    let retry_at = failure_retry(&events);
+
+    let request = tracker
+        .build_request(retry_at, stats())
+        .expect("started retry");
+    assert_eq!(request.event, AnnounceEvent::Started);
+
+    tracker.handle_response(retry_at, response(1800));
+    let request = tracker.build_request(retry_at, stats()).expect("completed");
+    assert_eq!(request.event, AnnounceEvent::Completed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_started_still_precedes_completed() {
+    let now = Instant::now();
+    let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+
+    tracker.build_request(now, stats()).expect("started");
+    tracker.handle_cancel(now);
+    tracker.complete(now);
+
+    let request = tracker.build_request(now, stats()).expect("started again");
+    assert_eq!(request.event, AnnounceEvent::Started);
+
+    tracker.handle_response(now, response(1800));
+    let request = tracker.build_request(now, stats()).expect("completed");
+    assert_eq!(request.event, AnnounceEvent::Completed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopped_after_completed_before_started_is_terminal() {
+    let now = Instant::now();
+    let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+
+    tracker.complete(now);
+    tracker.stop(now);
+    let request = tracker.build_request(now, stats()).expect("stopped");
+    assert_eq!(request.event, AnnounceEvent::Stopped);
+
+    tracker.handle_response(now, response(1800));
+    assert!(tracker.is_terminal());
+    assert!(
+        tracker
+            .build_request(now + Duration::from_secs(1800), stats())
+            .is_none()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -403,7 +477,7 @@ async fn events_queued_during_flight_are_sent_next() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_sent_at_start_is_not_sent_again() {
+async fn completed_sent_at_start_is_not_sent_and_does_not_block_started() {
     let now = Instant::now();
     let mut config = config();
     config.completed_sent_at_start = true;
@@ -424,6 +498,10 @@ async fn completed_sent_at_start_is_not_sent_again() {
         tracker.next_deadline(),
         Some(now + Duration::from_secs(1800))
     );
+    let request = tracker
+        .build_request(now + Duration::from_secs(1800), stats())
+        .expect("periodic");
+    assert_eq!(request.event, AnnounceEvent::None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -473,6 +551,9 @@ async fn a_duplicate_completed_during_flight_is_not_queued_again() {
 async fn started_is_not_queued_behind_an_in_flight_completed() {
     let now = Instant::now();
     let mut tracker = tracker(&[&["http://a.example/announce"]], false, now);
+
+    tracker.build_request(now, stats()).expect("started");
+    tracker.handle_response(now, response(1800));
 
     tracker.complete(now);
     tracker.build_request(now, stats()).expect("completed");

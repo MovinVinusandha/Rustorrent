@@ -165,6 +165,7 @@ pub struct Tracker {
     in_flight_event: Option<AnnounceEvent>,
     started_sent: bool,
     completed_sent: bool,
+    completed_pending: bool,
     terminal: bool,
     switch_pending: bool,
     last_success: Option<Instant>,
@@ -226,6 +227,7 @@ impl Tracker {
             in_flight_event: None,
             started_sent: false,
             completed_sent,
+            completed_pending: false,
             terminal: false,
             switch_pending: false,
             last_success: None,
@@ -298,6 +300,7 @@ impl Tracker {
     pub(crate) fn mark_terminal(&mut self) {
         self.terminal = true;
         self.pending_event = None;
+        self.completed_pending = false;
         self.round = None;
         self.next_announce = None;
         self.in_flight = false;
@@ -421,11 +424,23 @@ impl Tracker {
         self.set_active(slot, self.private, &mut events);
 
         match event {
-            AnnounceEvent::Started => self.started_sent = true,
-            AnnounceEvent::Completed => self.completed_sent = true,
+            AnnounceEvent::Started => {
+                self.started_sent = true;
+                // A `completed` queued before the first successful announce
+                // waits for this `started` instead of replacing it.
+                if self.completed_pending {
+                    self.completed_pending = false;
+                    self.queue_pending(AnnounceEvent::Completed);
+                }
+            }
+            AnnounceEvent::Completed => {
+                self.completed_sent = true;
+                self.completed_pending = false;
+            }
             AnnounceEvent::Stopped => {
                 self.terminal = true;
                 self.pending_event = None;
+                self.completed_pending = false;
                 self.round = None;
                 self.next_announce = None;
                 self.publish();
@@ -475,6 +490,7 @@ impl Tracker {
         if event == AnnounceEvent::Stopped {
             self.terminal = true;
             self.pending_event = None;
+            self.completed_pending = false;
             self.round = None;
             self.next_announce = None;
             let mut events = vec![TrackerEvent::AnnounceFailed {
@@ -558,6 +574,7 @@ impl Tracker {
         if event == AnnounceEvent::Stopped {
             self.terminal = true;
             self.pending_event = None;
+            self.completed_pending = false;
             self.round = None;
             self.next_announce = None;
         } else {
@@ -608,6 +625,11 @@ impl Tracker {
         {
             return;
         }
+        // A stop is terminal; a `completed` queued behind it is dropped.
+        if event == AnnounceEvent::Completed && self.in_flight_event == Some(AnnounceEvent::Stopped)
+        {
+            return;
+        }
 
         self.queue_pending(event);
         if !self.in_flight {
@@ -623,6 +645,18 @@ impl Tracker {
 
     fn queue_pending(&mut self, event: AnnounceEvent) {
         let current = self.pending_event.unwrap_or(AnnounceEvent::None);
+        // `started` is mandatory before `completed`. Keep the pending
+        // `started` and remember the trigger for after it succeeds; a pending
+        // `stopped` still wins because it is terminal.
+        if event == AnnounceEvent::Completed && !self.started_sent {
+            if current != AnnounceEvent::Stopped {
+                self.completed_pending = true;
+                if current == AnnounceEvent::None {
+                    self.pending_event = Some(AnnounceEvent::Started);
+                }
+            }
+            return;
+        }
         if event_priority(event) > event_priority(current) {
             self.pending_event = Some(event);
         }

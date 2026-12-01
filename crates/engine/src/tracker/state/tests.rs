@@ -1316,18 +1316,79 @@ fn tracker_from_owned(tiers: &[Vec<String>], private: bool, now: Instant) -> Tra
     tracker(&tiers, private, now)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Invariants {
+    started_before_completed: bool,
+    failure_waits_for_retry: bool,
+    private_timer: bool,
+    status_is_fresh: bool,
+}
+
+#[derive(Default)]
+struct Model {
+    retry_at: Vec<(TrackerUrl, Instant)>,
+    started_ok: bool,
+}
+
+fn check_status_matches(tracker: &Tracker) {
+    let status = tracker.status();
+    let active = tracker.active.and_then(|slot| tracker.slot(slot));
+    assert_eq!(status.terminal, tracker.is_terminal(), "terminal flag");
+    assert_eq!(status.private, tracker.private, "private flag");
+    assert_eq!(
+        status.tracker_count,
+        tracker.slots.iter().map(Vec::len).sum::<usize>(),
+        "tracker count"
+    );
+    assert_eq!(
+        status.next_announce,
+        tracker.next_deadline(),
+        "next announce"
+    );
+    assert_eq!(
+        status.active_url.as_ref(),
+        active.map(|slot| &slot.url),
+        "active url"
+    );
+    assert_eq!(
+        status.consecutive_failures,
+        active.map_or(0, |slot| slot.failures),
+        "consecutive failures"
+    );
+}
+
+fn check_private_timer(tracker: &Tracker) {
+    if !tracker.private || tracker.terminal || tracker.pending_event.is_some() {
+        return;
+    }
+    let active = tracker.active.and_then(|slot| tracker.slot(slot));
+    assert_eq!(
+        tracker.next_deadline(),
+        active.and_then(|slot| slot.next_attempt),
+        "a private timer follows the active candidate's retry_at"
+    );
+}
+
 fn build_and_check(
     tracker: &mut Tracker,
     now: Instant,
     succeed: bool,
-    retry_at: &mut Vec<(TrackerUrl, Instant)>,
+    model: &mut Model,
+    invariants: Invariants,
 ) {
     let Some(request) = tracker.build_request(now, stats()) else {
         return;
     };
 
+    if invariants.started_before_completed && request.event == AnnounceEvent::Completed {
+        assert!(
+            model.started_ok,
+            "completed was built before a successful started"
+        );
+    }
+
     if request.event != AnnounceEvent::Stopped
-        && let Some((_, at)) = retry_at.iter().find(|(url, _)| *url == request.url)
+        && let Some((_, at)) = model.retry_at.iter().find(|(url, _)| *url == request.url)
     {
         assert!(
             now >= *at,
@@ -1336,29 +1397,39 @@ fn build_and_check(
             request.url
         );
     }
-    retry_at.retain(|(url, _)| *url != request.url);
+    model.retry_at.retain(|(url, _)| *url != request.url);
 
     if succeed {
         tracker.handle_response(now, response(60));
+        if request.event == AnnounceEvent::Started {
+            model.started_ok = true;
+        }
     } else {
         tracker.handle_failure(now, TrackerError::Timeout);
-        if let Some(slot) = tracker
+        let failed = tracker
             .slots
             .iter()
             .flatten()
             .find(|slot| slot.url == request.url)
-            && let Some(at) = slot.next_attempt
-        {
-            retry_at.push((request.url, at));
+            .expect("the failed tracker stays in the layout");
+        if invariants.failure_waits_for_retry && !tracker.is_terminal() {
+            let at = failed.next_attempt.expect("a failed tracker has a retry");
+            assert!(
+                at > now,
+                "the failed tracker may be retried at {at:?}, not after {now:?}"
+            );
+        }
+        if let Some(at) = failed.next_attempt {
+            model.retry_at.push((request.url, at));
         }
     }
 }
 
-fn check_steps(tiers: Vec<Vec<String>>, private: bool, steps: Vec<Step>) {
+fn check_steps(tiers: Vec<Vec<String>>, private: bool, steps: Vec<Step>, invariants: Invariants) {
     let base = Instant::now();
     let mut tracker = tracker_from_owned(&tiers, private, base);
     let mut now = base;
-    let mut retry_at: Vec<(TrackerUrl, Instant)> = Vec::new();
+    let mut model = Model::default();
 
     for step in steps {
         if tracker.is_terminal() {
@@ -1374,7 +1445,7 @@ fn check_steps(tiers: Vec<Vec<String>>, private: bool, steps: Vec<Step>) {
                 now = now
                     .checked_add(Duration::from_secs(u64::from(secs)))
                     .expect("test instant");
-                build_and_check(&mut tracker, now, succeed, &mut retry_at);
+                build_and_check(&mut tracker, now, succeed, &mut model, invariants);
             }
             Step::BuildAtDeadline { succeed } => {
                 if let Some(deadline) = tracker.next_deadline()
@@ -1382,8 +1453,14 @@ fn check_steps(tiers: Vec<Vec<String>>, private: bool, steps: Vec<Step>) {
                 {
                     now = deadline;
                 }
-                build_and_check(&mut tracker, now, succeed, &mut retry_at);
+                build_and_check(&mut tracker, now, succeed, &mut model, invariants);
             }
+        }
+        if invariants.status_is_fresh {
+            check_status_matches(&tracker);
+        }
+        if invariants.private_timer {
+            check_private_timer(&tracker);
         }
     }
 }
@@ -1397,6 +1474,74 @@ proptest! {
         private in any::<bool>(),
         steps in step_strategy(),
     ) {
-        check_steps(tiers, private, steps);
+        check_steps(tiers, private, steps, Invariants::default());
+    }
+
+    #[test]
+    fn completed_only_follows_a_successful_started(
+        tiers in layout_strategy(),
+        private in any::<bool>(),
+        steps in step_strategy(),
+    ) {
+        check_steps(
+            tiers,
+            private,
+            steps,
+            Invariants {
+                started_before_completed: true,
+                ..Invariants::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_private_timer_follows_the_active_candidate(
+        tiers in layout_strategy(),
+        private in any::<bool>(),
+        steps in step_strategy(),
+    ) {
+        check_steps(
+            tiers,
+            private,
+            steps,
+            Invariants {
+                private_timer: true,
+                ..Invariants::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_failed_tracker_waits_for_its_backoff(
+        tiers in layout_strategy(),
+        private in any::<bool>(),
+        steps in step_strategy(),
+    ) {
+        check_steps(
+            tiers,
+            private,
+            steps,
+            Invariants {
+                failure_waits_for_retry: true,
+                ..Invariants::default()
+            },
+        );
+    }
+
+    #[test]
+    fn the_status_snapshot_tracks_every_step(
+        tiers in layout_strategy(),
+        private in any::<bool>(),
+        steps in step_strategy(),
+    ) {
+        check_steps(
+            tiers,
+            private,
+            steps,
+            Invariants {
+                status_is_fresh: true,
+                ..Invariants::default()
+            },
+        );
     }
 }

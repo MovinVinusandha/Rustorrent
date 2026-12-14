@@ -7,8 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Reserved for the HTTPS tracker transport (roadmap item 4d).
-https = []
+# HTTPS tracker transport: rustls with ring and the compiled-in webpki roots.
+https = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]
 # Exposes the attempt state machine to the tracker_udp_response fuzz target.
 fuzzing = []
 
@@ -16,12 +16,16 @@ fuzzing = []
 bt-platform.workspace = true
 bt-proto.workspace = true
 getrandom.workspace = true
+rustls = { workspace = true, optional = true }
 sha1.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "net", "io-util"] }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
 

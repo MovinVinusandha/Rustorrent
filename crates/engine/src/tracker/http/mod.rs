@@ -20,6 +20,8 @@ pub mod head;
 #[cfg(not(feature = "fuzzing"))]
 pub(crate) mod head;
 pub(crate) mod redirect;
+#[cfg(feature = "https")]
+pub(crate) mod tls;
 pub(crate) mod transport;
 
 /// `User-Agent` sent with every HTTP announce.

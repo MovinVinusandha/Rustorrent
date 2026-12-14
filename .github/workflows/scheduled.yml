@@ -35,6 +35,8 @@ jobs:
           - metainfo
           - piece_buffer
           - resume
+          - tracker_http_body
+          - tracker_http_head
           - tracker_http_response
           - tracker_udp_response
           - tracker_url

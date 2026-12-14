@@ -90,8 +90,16 @@ BEPs: 3, 7, 23, 15, 12, 27 (tracker rules), 9, 10, 5. See BEP_STATUS.md.
     public tier rounds, private failover with peer drops, and the tracker task
     with a per-host UDP gate, watchdog, bounded event channels and a 3 s stop
     fan-out. The item-10 session spawns it.
-  - The `deny.toml`-only PR for the `webpki-roots` license lands before 4d.
-  - [ ] 4d. HTTP transport, then the `https` feature.
+  - [x] The `deny.toml` prerequisite for the `webpki-roots` license is in
+    place: `CDLA-Permissive-2.0` is in the allow list.
+  - [x] 4d. HTTP transport, then the `https` feature. Request builder, strict
+    response head and body decoders with 1 MiB/64 KiB/100-line/8 KiB caps,
+    redirect resolution and policy with 5 hops, plain HTTP transport with
+    60 s total / 30 s per hop / 10 s connect budgets, the `https` feature
+    (rustls 0.23, tokio-rustls 0.26, ring, webpki-roots 1.0, test-only extra
+    roots), TLS tests with a generated test CA, and the `tracker_http_head`
+    and `tracker_http_body` fuzz targets. App feature forwarding lands with
+    item 10.
 - [ ] 5. Peer connection, handshake, message loop
 - [ ] 6. Piece picker, request pipelining, endgame
 - [ ] 7. Upload side: choking, rate limiter

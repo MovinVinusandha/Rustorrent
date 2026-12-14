@@ -30,7 +30,11 @@ Modules:
   decoding (`peers`), response envelope (`response`), target policy
   (`policy`), bounded DNS (`dns`), BEP 15 UDP (`udp`), BEP 12 candidates
   (`candidates`), backoff and jitter (`backoff`), the per-host gate (`gate`),
-  the pure announce state machine (`state`), and the tracker task (`task`).
+  the pure announce state machine (`state`), the tracker task (`task`), and
+  HTTP/HTTPS announces (`http`): request builder, strict head and body
+  decoders, redirect resolution, plain HTTP transport with 5 redirects and
+  the 60 s budget, and the `https` feature (rustls 0.23 with ring, compiled-in
+  webpki roots, test-only extra roots).
 - Planned: `peer`, `picker`, `choker`, `ratelimit`, `magnet`, `dht`,
   `session`, `settings`.
 

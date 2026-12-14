@@ -275,17 +275,20 @@ any user-supplied TLS override.
 
 ### Build feature
 
-TLS is a cargo feature named `https`, enabled by default in the app build:
+TLS is a cargo feature named `https`. It is enabled by default in the app
+build once item 10 forwards the feature; today it lives on `bt-engine`:
 
 - `bt-engine` gets an `https` feature that pulls `rustls`, `tokio-rustls`,
   `ring` and `webpki-roots`.
-- `bt-daemon` and `bt-tui` set `default = ["https"]` and forward it to
-  `bt-engine`.
+- `bt-daemon` and `bt-tui` will set `default = ["https"]` and forward it to
+  `bt-engine` (deferred to item 10).
 - `cargo build --no-default-features` produces the minimal build: HTTP and UDP
   only, about 490 KB (measured 488,328 bytes), versus about 1.46 MB with TLS.
 - A build without the feature rejects an `https` URL with
-  `TrackerError::UnsupportedScheme` at parse time. There is no plaintext
-  fallback and no runtime toggle: the feature is compile-time only.
+  `TrackerError::UnsupportedScheme` when an announce starts, after URL parsing
+  and before any socket is created, so an `[https, udp]` candidate list still
+  announces over UDP. There is no plaintext fallback and no runtime toggle:
+  the feature is compile-time only.
 - `deny.toml` sets `all-features = true`, so `cargo deny` checks the TLS
   dependency graph even when the default build does not enable it.
 
@@ -333,14 +336,13 @@ trade-off is that ring is not FIPS-oriented; this client does not need FIPS.
 
 Preferred: `webpki-roots` 1.0, compiled into the binary. It gives the same
 roots on every OS, deterministic tests, and no dependency on the host store.
-Its license is CDLA-Permissive-2.0, which `deny.toml` does not allow today.
+Its license is CDLA-Permissive-2.0; the prerequisite allow-list entry is
+already in `deny.toml`.
 
-**Prerequisite PR (deny.toml only):** before the TLS branch, add
-`CDLA-Permissive-2.0` to the `deny.toml` allow list for `webpki-roots`. `ring`
-0.17 is `Apache-2.0 AND ISC`, and both are already allowed, so it should pass
-unchanged; run `cargo deny check licenses` and add a `[[licenses.clarify]]`
-entry for ring only if the file scanner disagrees. This ADR does not change
-`deny.toml`.
+**Prerequisite (done):** `CDLA-Permissive-2.0` was added to the `deny.toml`
+allow list for `webpki-roots`. `ring` 0.17 is `Apache-2.0 AND ISC`, and both
+are already allowed, so no clarification entry was needed. This ADR did not
+change `deny.toml`.
 
 The root list is baked in at build time, so a major root change needs a
 dependency update. The weekly `cargo deny` pass and a periodic `cargo update`
@@ -357,6 +359,26 @@ Tests use a `pub(crate)` constructor on the TLS connector that takes extra
 dev-only `test-util` feature) and is not reachable from a release build.
 Production constructs the connector from `webpki-roots` alone; this is how the
 `rcgen` test CA is trusted without weakening production verification.
+
+### 4d result
+
+- `https` resolves to rustls 0.23.49, tokio-rustls 0.26.6, ring 0.17.14 and
+  webpki-roots 1.0.12; `rcgen` 0.14 is a dev-dependency only.
+- Neither `aws-lc-sys` nor `aws-lc-rs` is in the graph:
+  `cargo tree -p bt-engine --features https -e features -i aws-lc-sys` and
+  `-i aws-lc-rs` both fail with
+  `package ID specification ... did not match any packages`.
+- rustls 0.23.48 marked `ring::default_provider()` deprecated because it has
+  no post-quantum key exchange. ring remains the provider: post-quantum TLS
+  is out of scope, and aws-lc-rs is 751,928 bytes larger.
+- Measured release sizes: no-TLS 345,272 bytes; rustls + tokio-rustls + ring
+  1,245,360 bytes; adding webpki-roots 1,311,728 bytes.
+- The test-only extra-roots constructor is `#[cfg(test)]`; a release build of
+  `bt-engine --features https` has no symbol for it (`nm -C` finds zero
+  matches), while the production connector code is present.
+- Without `https`, an `[https, udp]` candidate list keeps the `https` URL as
+  parsed and fails that tracker with `UnsupportedScheme` when it is dialled,
+  leaving the UDP tier usable.
 
 ## 4. HTTP behaviour
 
@@ -1035,7 +1057,7 @@ Types (engine-internal, `crates/engine/src/tracker`):
   `BlockedTarget`, `Connect`, `Timeout`, `MalformedResponse`,
   `Rejected { message: TrackerMessage }`, `TooLarge`, `Io { kind }`, `Random`,
   `NoUsableTracker`, `Panicked`. The HTTP transport adds `Tls`,
-  `HttpStatus(u16)`, `Redirect` and `Cancelled` with 4d.
+  `HttpStatus(u16)` and `Redirect` with 4d.
 - `TrackerEvent`: `AnnounceSucceeded { interval }`, `AnnounceFailed { error,
   retry_at }`, `PeersReceived(Vec<SocketAddr>)`, `Warning(TrackerMessage)`,
   `TrackerSwitched { drop_peers }`, `NoUsableTracker`.

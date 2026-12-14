@@ -216,33 +216,59 @@ async fn a_wrong_transaction_id_is_ignored_and_the_connect_is_retransmitted() {
             source,
         )
         .await;
-    tokio::task::yield_now().await;
-    assert!(
-        server.try_recv(&mut buffer).is_none(),
-        "a wrong transaction ID must not trigger an announce"
-    );
+    // A paused runtime may auto-advance to the retransmit timer while the
+    // send yields, so the connect retry can already be queued here. That is
+    // fine; an announce is not.
+    let retransmitted = match server.try_recv(&mut buffer) {
+        Some((length, _)) => {
+            assert_eq!(
+                length,
+                connect.len(),
+                "a wrong transaction ID must not trigger an announce"
+            );
+            assert_eq!(
+                &buffer[..length],
+                connect.as_slice(),
+                "the retransmission reuses the ID"
+            );
+            true
+        }
+        None => false,
+    };
 
-    tokio::time::advance(Duration::from_secs(15)).await;
-    // Read the retransmission and the announce in real time. Under a paused
-    // clock the runtime may auto-advance to the next timer before the I/O
-    // driver delivers a datagram, which queues a second retry ahead of the
-    // announce and made this test fail on macOS.
-    tokio::time::resume();
-    let (retry, _) = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut buffer))
-        .await
-        .expect("the connect retransmission");
-    assert_eq!(retry, connect, "the retransmission reuses the ID");
+    if retransmitted {
+        tokio::time::resume();
+    } else {
+        tokio::time::advance(Duration::from_secs(15)).await;
+        tokio::time::resume();
+        let (retry, _) = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut buffer))
+            .await
+            .expect("the connect retransmission");
+        assert_eq!(retry, connect, "the retransmission reuses the ID");
+    }
 
+    // Read the announce in real time so the paused runtime cannot queue a
+    // second retry while the connect response is in flight.
     server
         .send(
             &connect_response(connect_transaction, ConnectionId::new(9)),
             source,
         )
         .await;
-    let (announce, _) = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut buffer))
-        .await
-        .expect("the announce after the connect response");
-    assert_eq!(announce.len(), 98);
+    let announce = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (packet, _) = server.recv(&mut buffer).await;
+            if packet.len() == 98 {
+                break packet;
+            }
+            assert_eq!(
+                packet, connect,
+                "only a connect retransmission may arrive before the announce"
+            );
+        }
+    })
+    .await
+    .expect("the announce after the connect response");
     assert_eq!(&announce[..8], &9u64.to_be_bytes());
 
     handle.abort();

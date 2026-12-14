@@ -132,6 +132,16 @@ impl AnnounceEvent {
         matches!(self, Self::Stopped)
     }
 
+    /// Returns the BEP 3 query value, or `None` for a periodic announce.
+    pub(crate) const fn as_http(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Started => Some("started"),
+            Self::Completed => Some("completed"),
+            Self::Stopped => Some("stopped"),
+        }
+    }
+
     /// Returns the BEP 15 wire value.
     pub(crate) const fn as_udp(self) -> u32 {
         match self {

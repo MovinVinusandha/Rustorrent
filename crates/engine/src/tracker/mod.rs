@@ -12,6 +12,7 @@ pub mod backoff;
 pub mod candidates;
 pub mod dns;
 pub mod gate;
+pub mod http;
 pub mod id;
 pub mod message;
 pub mod peers;

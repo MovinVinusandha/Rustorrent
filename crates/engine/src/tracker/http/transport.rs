@@ -1,15 +1,16 @@
-//! Plain HTTP/1.1 announce transport.
+//! HTTP/HTTPS announce transport.
 //!
 //! One `GET` per hop, `Connection: close`, no keep-alive and no body. Every
 //! hop resolves, connects, sends and reads from scratch; a redirect target is
 //! parsed and policy-checked before the next connection. The whole announce
 //! is capped at 60 seconds (2 seconds for `stopped`), each hop at 30 seconds,
-//! and a connect at 10 seconds.
+//! a TCP connect at 10 seconds and a TLS handshake at 10 seconds.
 //!
-//! An `https` URL is parsed but rejected here until the `https` feature adds
-//! the TLS connector; when the feature is off that rejection is
-//! [`TrackerError::UnsupportedScheme`] after resolution and before any socket
-//! is created, so a plaintext request never reaches a TLS port.
+//! An `https` URL is always parsed. With the `https` feature the hop wraps the
+//! socket in a rustls stream before the request is written. Without it the URL
+//! is rejected with [`TrackerError::UnsupportedScheme`] after resolution and
+//! before any socket is created, so a plaintext request never reaches a TLS
+//! port.
 
 #![allow(dead_code)] // The session wires the transport in item 10; tests drive it today.
 
@@ -17,9 +18,11 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "https")]
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -27,6 +30,8 @@ use super::body::BodyDecoder;
 use super::head::{self, Framing, Head, MAX_HEAD_BYTES, StatusClass};
 use super::redirect;
 use super::request;
+#[cfg(feature = "https")]
+use super::tls;
 use crate::tracker::{
     AnnounceEvent, AnnounceRequest, AnnounceResponse, Resolver, Scheme, TargetPolicy, TrackerError,
     TrackerTransport, decode_response,
@@ -35,11 +40,14 @@ use crate::tracker::{
 /// Budget for one whole announce, including every redirect.
 pub(crate) const ANNOUNCE_BUDGET: Duration = Duration::from_secs(60);
 
-/// Budget for one hop: DNS, connect, request and response.
+/// Budget for one hop: DNS, connect, TLS, request and response.
 pub(crate) const HOP_BUDGET: Duration = Duration::from_secs(30);
 
 /// Budget for one TCP connect.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Budget for one TLS handshake, inside the hop budget.
+pub(crate) const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Budget for a `stopped` announce.
 pub(crate) const STOPPED_BUDGET: Duration = Duration::from_secs(2);
@@ -52,6 +60,9 @@ pub(crate) struct HttpTransport {
     resolver: Arc<dyn Resolver>,
     policy: TargetPolicy,
     budgets: Budgets,
+    /// Built once on the first `https` hop; `None` when the build failed.
+    #[cfg(feature = "https")]
+    tls: OnceLock<Option<tokio_rustls::TlsConnector>>,
 }
 
 impl HttpTransport {
@@ -61,6 +72,8 @@ impl HttpTransport {
             resolver,
             policy,
             budgets: Budgets::DEFAULT,
+            #[cfg(feature = "https")]
+            tls: OnceLock::new(),
         }
     }
 
@@ -71,6 +84,26 @@ impl HttpTransport {
             resolver,
             policy,
             budgets,
+            #[cfg(feature = "https")]
+            tls: OnceLock::new(),
+        }
+    }
+
+    /// Builds a transport that trusts an extra test root.
+    #[cfg(all(test, feature = "https"))]
+    fn with_tls(
+        resolver: Arc<dyn Resolver>,
+        policy: TargetPolicy,
+        budgets: Budgets,
+        connector: tokio_rustls::TlsConnector,
+    ) -> Self {
+        let tls = OnceLock::new();
+        let _ = tls.set(Some(connector));
+        Self {
+            resolver,
+            policy,
+            budgets,
+            tls,
         }
     }
 
@@ -117,9 +150,10 @@ impl HttpTransport {
             .resolve(url.host(), url.port(), self.policy)
             .await?;
 
+        // Without the feature an `https` URL stops after resolution and
+        // before any socket exists.
+        #[cfg(not(feature = "https"))]
         if url.scheme() == Scheme::Https {
-            // TLS is added with the `https` feature; until then both builds
-            // reject the URL after resolution and before any socket exists.
             return Err(TrackerError::UnsupportedScheme);
         }
 
@@ -128,12 +162,41 @@ impl HttpTransport {
             .map_err(|_| TrackerError::Timeout)?
             .map_err(map_io_error)?;
 
+        #[cfg(feature = "https")]
+        if url.scheme() == Scheme::Https {
+            let connector = self.tls_connector()?;
+            let mut stream =
+                tls::handshake(connector, url.host(), stream, self.budgets.handshake).await?;
+            return self.exchange(&mut stream, request).await;
+        }
+
+        self.exchange(&mut stream, request).await
+    }
+
+    /// Returns the cached TLS connector, building it on first use.
+    #[cfg(feature = "https")]
+    fn tls_connector(&self) -> Result<&tokio_rustls::TlsConnector, TrackerError> {
+        self.tls
+            .get_or_init(|| tls::connector().ok())
+            .as_ref()
+            .ok_or(TrackerError::Tls)
+    }
+
+    /// Writes one request and reads its response.
+    async fn exchange<S>(
+        &self,
+        stream: &mut S,
+        request: &AnnounceRequest,
+    ) -> Result<Hop, TrackerError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         stream
             .write_all(&request::encode(request))
             .await
             .map_err(map_io_error)?;
 
-        let (head, buffer, consumed) = read_head(&mut stream).await?;
+        let (head, buffer, consumed) = read_head(stream).await?;
         match head.class {
             StatusClass::Terminal => Ok(Hop::Status(head.status)),
             StatusClass::Redirect => head
@@ -142,7 +205,7 @@ impl HttpTransport {
                 .ok_or(TrackerError::MalformedResponse),
             StatusClass::Success => {
                 let body = read_body(
-                    &mut stream,
+                    stream,
                     head.framing,
                     buffer.get(consumed..).unwrap_or_default(),
                 )
@@ -172,6 +235,7 @@ struct Budgets {
     announce: Duration,
     hop: Duration,
     connect: Duration,
+    handshake: Duration,
 }
 
 impl Budgets {
@@ -180,6 +244,7 @@ impl Budgets {
         announce: ANNOUNCE_BUDGET,
         hop: HOP_BUDGET,
         connect: CONNECT_TIMEOUT,
+        handshake: TLS_HANDSHAKE_TIMEOUT,
     };
 
     /// Returns the whole-announce budget for one event.
@@ -203,7 +268,10 @@ enum Hop {
 }
 
 /// Reads and parses the response head, keeping the bytes already read.
-async fn read_head(stream: &mut TcpStream) -> Result<(Head, Vec<u8>, usize), TrackerError> {
+async fn read_head<S>(stream: &mut S) -> Result<(Head, Vec<u8>, usize), TrackerError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut buffer = Vec::with_capacity(2048);
     let mut chunk = [0u8; 8192];
     loop {
@@ -223,11 +291,14 @@ async fn read_head(stream: &mut TcpStream) -> Result<(Head, Vec<u8>, usize), Tra
 }
 
 /// Reads the body under its framing and returns the raw bytes.
-async fn read_body(
-    stream: &mut TcpStream,
+async fn read_body<S>(
+    stream: &mut S,
     framing: Framing,
     initial: &[u8],
-) -> Result<Vec<u8>, TrackerError> {
+) -> Result<Vec<u8>, TrackerError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut decoder = BodyDecoder::new(framing)?;
     decoder.push(initial)?;
     let mut chunk = [0u8; 16 * 1024];

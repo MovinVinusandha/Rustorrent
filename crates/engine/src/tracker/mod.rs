@@ -87,6 +87,9 @@ pub enum TrackerError {
     /// A redirect target was rejected by the policy or too many were sent.
     #[error("tracker redirect rejected")]
     Redirect,
+    /// The TLS handshake or certificate verification failed.
+    #[error("tracker TLS failed")]
+    Tls,
     /// Every candidate address is blocked by the target policy.
     #[error("blocked tracker target")]
     BlockedTarget,

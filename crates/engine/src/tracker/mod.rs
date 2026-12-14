@@ -81,6 +81,9 @@ pub enum TrackerError {
     /// The tracker response body is larger than the cap.
     #[error("tracker response is too large")]
     TooLarge,
+    /// The tracker answered with HTTP status `{0}`.
+    #[error("tracker HTTP status {0}")]
+    HttpStatus(u16),
     /// Every candidate address is blocked by the target policy.
     #[error("blocked tracker target")]
     BlockedTarget,

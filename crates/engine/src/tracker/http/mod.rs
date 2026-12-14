@@ -9,5 +9,12 @@
 
 pub(crate) mod request;
 
+/// Parses untrusted response bytes, exposed to the `tracker_http_head` fuzz
+/// target.
+#[cfg(feature = "fuzzing")]
+pub mod head;
+#[cfg(not(feature = "fuzzing"))]
+pub(crate) mod head;
+
 /// `User-Agent` sent with every HTTP announce.
 pub(crate) const USER_AGENT: &str = "bt-app/0.1";

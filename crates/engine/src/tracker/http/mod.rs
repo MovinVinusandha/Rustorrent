@@ -19,6 +19,8 @@ pub(crate) mod body;
 pub mod head;
 #[cfg(not(feature = "fuzzing"))]
 pub(crate) mod head;
+pub(crate) mod redirect;
+pub(crate) mod transport;
 
 /// `User-Agent` sent with every HTTP announce.
 pub(crate) const USER_AGENT: &str = "bt-app/0.1";

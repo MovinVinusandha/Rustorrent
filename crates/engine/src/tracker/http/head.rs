@@ -168,7 +168,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Head, usize), TrackerError> {
 }
 
 /// Returns the offset of the first `CRLF CRLF`.
-fn find_terminator(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn find_terminator(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 

@@ -84,6 +84,9 @@ pub enum TrackerError {
     /// The tracker answered with HTTP status `{0}`.
     #[error("tracker HTTP status {0}")]
     HttpStatus(u16),
+    /// A redirect target was rejected by the policy or too many were sent.
+    #[error("tracker redirect rejected")]
+    Redirect,
     /// Every candidate address is blocked by the target policy.
     #[error("blocked tracker target")]
     BlockedTarget,

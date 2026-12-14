@@ -18,7 +18,7 @@ bt-proto.workspace = true
 getrandom.workspace = true
 sha1.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "net"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "net", "io-util"] }
 
 [dev-dependencies]
 proptest.workspace = true

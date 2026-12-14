@@ -41,6 +41,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tracker_http_body"
+path = "fuzz_targets/tracker_http_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tracker_http_head"
 path = "fuzz_targets/tracker_http_head.rs"
 test = false

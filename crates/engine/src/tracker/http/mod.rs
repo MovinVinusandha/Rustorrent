@@ -9,8 +9,12 @@
 
 pub(crate) mod request;
 
-/// Parses untrusted response bytes, exposed to the `tracker_http_head` fuzz
-/// target.
+/// Parses untrusted response bytes, exposed to the `tracker_http_head` and
+/// `tracker_http_body` fuzz targets.
+#[cfg(feature = "fuzzing")]
+pub mod body;
+#[cfg(not(feature = "fuzzing"))]
+pub(crate) mod body;
 #[cfg(feature = "fuzzing")]
 pub mod head;
 #[cfg(not(feature = "fuzzing"))]

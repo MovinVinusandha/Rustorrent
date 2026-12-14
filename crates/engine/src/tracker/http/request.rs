@@ -168,7 +168,7 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Returns the value of one uppercase or lowercase hex digit.
-fn hex_value(byte: u8) -> Option<u8> {
+pub(crate) fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),

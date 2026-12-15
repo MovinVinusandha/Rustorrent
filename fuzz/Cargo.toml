@@ -27,6 +27,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "peer_frame"
+path = "fuzz_targets/peer_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer_handshake"
+path = "fuzz_targets/peer_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "piece_buffer"
 path = "fuzz_targets/piece_buffer.rs"
 test = false

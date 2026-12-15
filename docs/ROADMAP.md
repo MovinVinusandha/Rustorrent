@@ -100,7 +100,14 @@ BEPs: 3, 7, 23, 15, 12, 27 (tracker rules), 9, 10, 5. See BEP_STATUS.md.
     roots), TLS tests with a generated test CA, and the `tracker_http_head`
     and `tracker_http_body` fuzz targets. App feature forwarding lands with
     item 10.
-- [ ] 5. Peer connection, handshake, message loop
+- [ ] 5. Peer connection, handshake, message loop.
+  - [x] 5a. Handshake and message codecs (BEP 3). A strict 68-byte handshake
+    with a typed info-hash mismatch, the length-prefixed message stream with a
+    1 MiB frame cap and a 16 KiB block cap, and the `peer_handshake` and
+    `peer_frame` fuzz targets. Fields are in `docs/beps/bep_0003_peer_wire.md`.
+  - [ ] 5b. TCP connection task: connect and handshake timeouts, keep-alive and
+    idle timeouts, bitfield validation, and the per-peer state machine.
+    Session wiring lands with item 10.
 - [ ] 6. Piece picker, request pipelining, endgame
 - [ ] 7. Upload side: choking, rate limiter
 - [ ] 8. Magnet + metadata fetch (BEP 9/10)

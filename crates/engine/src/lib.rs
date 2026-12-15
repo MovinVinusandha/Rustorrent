@@ -7,6 +7,7 @@
 pub mod bencode;
 pub mod bitfield;
 pub mod metainfo;
+pub mod peer;
 pub mod piece;
 pub mod removal;
 pub mod resume;

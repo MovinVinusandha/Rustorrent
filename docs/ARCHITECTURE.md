@@ -35,7 +35,11 @@ Modules:
   decoders, redirect resolution, plain HTTP transport with 5 redirects and
   the 60 s budget, and the `https` feature (rustls 0.23 with ring, compiled-in
   webpki roots, test-only extra roots).
-- Planned: `peer`, `picker`, `choker`, `ratelimit`, `magnet`, `dht`,
+- `peer`: the BEP 3 handshake codec (`handshake`) and the length-prefixed
+  message codec (`message`), with a 1 MiB frame cap and a 16 KiB block cap.
+  Planned: the TCP connection task, the peer state machine, keep-alive and
+  timeouts.
+- Planned: `picker`, `choker`, `ratelimit`, `magnet`, `dht`,
   `session`, `settings`.
 
 Threads and tasks: one storage OS thread per `StorageHandle` owns the
